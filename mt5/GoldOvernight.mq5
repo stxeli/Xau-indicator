@@ -3,9 +3,17 @@
 //| Kauft XAUUSD zur Einstiegszeit (New York) und schliesst          |
 //| nach N Stunden. Standard: 18:00 NY, 9 h halten, Mo-Do.           |
 //| Nur fuer Backtests / Demokonto gedacht.                          |
+//|                                                                  |
+//| v1.10 - Aenderungen nach dem Backtest 2026:                      |
+//|  - Stop-Loss ist Pflicht (x ATR(D1) oder fester Abstand)         |
+//|  - SL wird automatisch auf Break-Even gezogen                    |
+//|  - Lotgroesse nach Risiko in % vom Konto                         |
+//|  - Notbremse: kein Trade, wenn das Risiko zu gross ist           |
+//|  - Margin-Pruefung vor jeder Order                               |
+//|  - Trendfilter (H4-EMA) standardmaessig an                       |
 //+------------------------------------------------------------------+
 #property copyright "Elias Stollberg"
-#property version   "1.00"
+#property version   "1.10"
 
 #include <Trade\Trade.mqh>
 
@@ -14,6 +22,12 @@ enum ENUM_SERVER_DST
    DST_NONE = 0, // Server ohne Sommerzeit
    DST_US   = 1, // Server wechselt mit US-Sommerzeit (haeufigster Fall)
    DST_EU   = 2  // Server wechselt mit EU-Sommerzeit
+  };
+
+enum ENUM_SL_MODE
+  {
+   SL_MODE_ATR   = 0, // Abstand = x * ATR(D1)
+   SL_MODE_FIXED = 1  // Fester Abstand im Preis (30 = 30 $)
   };
 
 input group "Zeit"
@@ -29,22 +43,34 @@ input bool            InpTradeSun        = false;  // Sonntagabend
 input int             InpServerUTCOffset = 2;      // Server-Offset zu UTC im WINTER
 input ENUM_SERVER_DST InpServerDST       = DST_US; // Sommerzeit-Regel des Servers
 
-input group "Position"
-input double InpLots         = 0.01;  // Fixe Lotgroesse
-input double InpLotsPer10k   = 0.0;   // >0: Lots je 10.000 Equity (ueberschreibt fix)
-input double InpStopATR      = 0.0;   // Stop-Loss in x ATR(D1), 0 = kein Stop
-input int    InpATRPeriod    = 14;    // ATR-Periode (D1)
-input int    InpMaxSpreadPts = 0;     // Max. Spread in Punkten, 0 = aus
+input group "Stop-Loss"
+input ENUM_SL_MODE InpSLMode    = SL_MODE_ATR; // Art des Stop-Loss
+input double       InpSLATR     = 0.5;         // SL-Abstand in x ATR(D1) (Art ATR)
+input int          InpATRPeriod = 14;          // ATR-Periode (D1)
+input double       InpSLFixed   = 30.0;        // SL-Abstand im Preis, 30 = 30 $ (Art fest)
+
+input group "Break-Even"
+input bool   InpUseBE      = true; // SL automatisch auf Break-Even ziehen
+input double InpBETriggerR = 0.5;  // Ausloesen bei Gewinn >= x * SL-Abstand
+input double InpBEOffset   = 0.5;  // Neuer SL = Einstieg + x $ (deckt Kosten)
+
+input group "Risiko / Position"
+input double InpRiskPercent    = 1.0;  // Risiko pro Trade in % (0 = fixe Lots)
+input double InpMaxRiskPercent = 5.0;  // Notbremse: kein Trade ueber x % Risiko (0 = aus)
+input double InpLots           = 0.01; // Fixe Lotgroesse (nur wenn Risiko = 0)
+input double InpLotsPer10k     = 0.0;  // >0: Lots je 10.000 Equity (nur wenn Risiko = 0)
+input int    InpMaxSpreadPts   = 0;    // Max. Spread in Punkten, 0 = aus
 
 input group "Filter"
-input bool   InpUseTrendFilter = false; // Nur kaufen, wenn H4-Close > EMA
-input int    InpEMAPeriod      = 200;   // EMA-Periode (H4)
-input long   InpMagic          = 260001;
+input bool   InpTrendFilter = true;   // Nur kaufen, wenn H4-Close > EMA
+input int    InpEMAPeriod   = 200;    // EMA-Periode (H4)
+input long   InpMagic       = 260001;
 
 CTrade   trade;
 int      hATR = INVALID_HANDLE;
 int      hEMA = INVALID_HANDLE;
-long     g_lastEntryDay = -1;
+long     g_lastEntryDay  = -1;
+datetime g_lastModifyTry = 0;
 
 //--- Hilfsfunktionen Datum ------------------------------------------
 datetime MakeDate(int y, int m, int d, int h)
@@ -126,7 +152,62 @@ bool DayAllowed(int dow)
    return false;
   }
 
-//--- Position / Lots -------------------------------------------------
+//--- Hilfsfunktionen Preis / Lots ------------------------------------
+double TickSize()
+  {
+   double tick = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   return (tick > 0.0) ? tick : _Point;
+  }
+
+double NormPrice(double price)
+  {
+   double tick = TickSize();
+   return NormalizeDouble(MathRound(price / tick) * tick, _Digits);
+  }
+
+// Mindestabstand SL <-> Kurs: Stops-Level des Brokers + 1 Tick Puffer
+double MinStopDistance()
+  {
+   return (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point + TickSize();
+  }
+
+// Verlust in Kontowaehrung fuer 1,0 Lot, falls der SL getroffen wird
+double LossPerLot(double entry, double sl)
+  {
+   double profit = 0.0;
+   if(OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, entry, sl, profit) && profit < 0.0)
+      return -profit;
+   return (entry - sl) / TickSize() * SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+  }
+
+double NormalizeLots(double lots)
+  {
+   double step   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vmin   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   int    digits = 2;
+   if(step > 0.0)
+     {
+      lots   = MathFloor(lots / step + 1e-9) * step;
+      digits = (int)MathMax(0.0, MathCeil(-MathLog10(step) - 1e-9));
+     }
+   lots = MathMax(vmin, MathMin(vmax, lots));
+   return NormalizeDouble(lots, digits);
+  }
+
+// Lots nach Risiko in % (Standard) oder wie bisher fix / je 10.000 Equity
+double CalcLots(double lossPerLot)
+  {
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double lots   = InpLots;
+   if(InpRiskPercent > 0.0)
+      lots = equity * InpRiskPercent / 100.0 / lossPerLot;
+   else if(InpLotsPer10k > 0.0)
+      lots = equity / 10000.0 * InpLotsPer10k;
+   return NormalizeLots(lots);
+  }
+
+//--- Position --------------------------------------------------------
 ulong FindPosition()
   {
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -141,34 +222,76 @@ ulong FindPosition()
    return 0;
   }
 
-double CalcLots()
+//--- Break-Even ------------------------------------------------------
+// Sobald der Gewinn >= InpBETriggerR * Anfangs-SL-Abstand ist, wird der
+// SL auf Einstieg + InpBEOffset gezogen. Danach kann der Trade nicht
+// mehr ins Minus laufen (ausser bei Kursluecken).
+void ManageBreakEven(ulong ticket)
   {
-   double lots = InpLots;
-   if(InpLotsPer10k > 0.0)
-      lots = AccountInfoDouble(ACCOUNT_EQUITY) / 10000.0 * InpLotsPer10k;
+   if(!InpUseBE || !PositionSelectByTicket(ticket))
+      return;
 
-   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
-   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
-   if(step > 0.0)
-      lots = MathFloor(lots / step) * step;
-   lots = MathMax(vmin, MathMin(vmax, lots));
-   return NormalizeDouble(lots, 2);
+   bool   isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   double openPx = PositionGetDouble(POSITION_PRICE_OPEN);
+   double curSL = PositionGetDouble(POSITION_SL);
+   double curTP = PositionGetDouble(POSITION_TP);
+   double half  = TickSize() / 2.0;
+
+   if(curSL <= 0.0)
+      return; // ohne SL kein Bezugswert
+   if(isBuy ? (curSL >= openPx - half) : (curSL <= openPx + half))
+      return; // steht schon auf Break-Even
+
+   double price = isBuy ? SymbolInfoDouble(_Symbol, SYMBOL_BID)
+                        : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double r     = MathAbs(openPx - curSL);            // Anfangs-SL-Abstand = 1 R
+   double gain  = isBuy ? price - openPx : openPx - price;
+   if(gain < InpBETriggerR * r)
+      return;
+
+   double offset = MathMax(0.0, InpBEOffset);
+   double newSL  = NormPrice(isBuy ? openPx + offset : openPx - offset);
+   double newGap = isBuy ? price - newSL : newSL - price;
+   double curGap = isBuy ? price - curSL : curSL - price;
+   double freeze = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL) * _Point;
+   if(newGap < MinStopDistance() || curGap <= freeze)
+      return; // zu nah am Kurs -> beim naechsten Tick erneut pruefen
+
+   if(TimeCurrent() - g_lastModifyTry < 5)
+      return; // nach einem Fehlversuch kurz warten
+   g_lastModifyTry = TimeCurrent();
+
+   if(trade.PositionModify(ticket, newSL, curTP))
+      PrintFormat("Break-Even: SL %s -> %s (Kurs %.2f im Plus)",
+                  DoubleToString(curSL, _Digits), DoubleToString(newSL, _Digits), gain);
   }
 
 //--- Events ----------------------------------------------------------
 int OnInit()
   {
+   if((InpSLMode == SL_MODE_ATR && InpSLATR <= 0.0) ||
+      (InpSLMode == SL_MODE_FIXED && InpSLFixed <= 0.0))
+     {
+      Print("Fehler: Der Stop-Loss-Abstand muss groesser 0 sein.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpUseBE && InpBETriggerR <= 0.0)
+     {
+      Print("Fehler: InpBETriggerR muss groesser 0 sein.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
+   trade.SetTypeFillingBySymbol(_Symbol);
 
-   if(InpStopATR > 0.0)
+   if(InpSLMode == SL_MODE_ATR)
      {
       hATR = iATR(_Symbol, PERIOD_D1, InpATRPeriod);
       if(hATR == INVALID_HANDLE)
          return INIT_FAILED;
      }
-   if(InpUseTrendFilter)
+   if(InpTrendFilter)
      {
       hEMA = iMA(_Symbol, PERIOD_H4, InpEMAPeriod, 0, MODE_EMA, PRICE_CLOSE);
       if(hEMA == INVALID_HANDLE)
@@ -187,17 +310,19 @@ void OnTick()
   {
    datetime srv = TimeCurrent();
 
-   //--- 1) Ausstieg nach Haltedauer
+   //--- 1) Offene Position: nach Haltedauer schliessen, sonst Break-Even
    ulong ticket = FindPosition();
    if(ticket != 0)
      {
       datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
       if(srv - opened >= (long)InpHoldHours * 3600)
          trade.PositionClose(ticket);
+      else
+         ManageBreakEven(ticket);
       return;
      }
 
-   //--- 2) Einstieg
+   //--- 2) Einstiegszeit und Filter
    datetime ny = UTCToNY(ServerToUTC(srv));
    MqlDateTime n;
    TimeToStruct(ny, n);
@@ -215,7 +340,7 @@ void OnTick()
       SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) > InpMaxSpreadPts)
       return; // innerhalb des Fensters erneut versuchen
 
-   if(InpUseTrendFilter)
+   if(InpTrendFilter)
      {
       double ema[1];
       if(CopyBuffer(hEMA, 0, 1, 1, ema) != 1)
@@ -227,18 +352,58 @@ void OnTick()
         }
      }
 
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double sl  = 0.0;
-   if(InpStopATR > 0.0)
+   //--- 3) Stop-Loss
+   double ask    = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid    = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double slDist = InpSLFixed;
+   if(InpSLMode == SL_MODE_ATR)
      {
       double atr[1];
       if(CopyBuffer(hATR, 0, 1, 1, atr) != 1)
-         return;
-      sl = NormalizeDouble(ask - InpStopATR * atr[0], _Digits);
+         return; // ATR noch nicht bereit -> naechster Tick
+      slDist = InpSLATR * atr[0];
+     }
+   double sl = ask - slDist;
+   if(bid - sl < MinStopDistance())
+      sl = bid - MinStopDistance(); // Mindestabstand des Brokers
+   sl = NormPrice(sl);
+
+   //--- 4) Lots, Risiko, Margin
+   double lossPerLot = LossPerLot(ask, sl);
+   if(lossPerLot <= 0.0)
+      return;
+   double lots   = CalcLots(lossPerLot);
+   double risk   = lots * lossPerLot;
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double riskPc = (equity > 0.0) ? risk / equity * 100.0 : 100.0;
+   string ccy    = AccountInfoString(ACCOUNT_CURRENCY);
+
+   if(InpMaxRiskPercent > 0.0 && riskPc > InpMaxRiskPercent)
+     {
+      PrintFormat("Kein Trade: %.2f Lot mit SL %.2f entfernt riskiert %.2f %s = %.1f %% vom Konto (Notbremse %.1f %%).",
+                  lots, ask - sl, risk, ccy, riskPc, InpMaxRiskPercent);
+      g_lastEntryDay = nyDay; // heute nicht erneut versuchen
+      return;
      }
 
-   if(trade.Buy(CalcLots(), _Symbol, 0.0, sl, 0.0, "GoldOvernight"))
+   double margin = 0.0;
+   double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   if(OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, lots, ask, margin) && margin > freeMargin)
+     {
+      PrintFormat("Kein Trade: benoetigte Margin %.2f %s, frei nur %.2f %s.", margin, ccy, freeMargin, ccy);
       g_lastEntryDay = nyDay;
+      return;
+     }
+
+   //--- 5) Kaufen
+   if(trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "GoldOvernight"))
+     {
+      g_lastEntryDay = nyDay;
+      string be = InpUseBE ? " | BE ab " + DoubleToString(ask + InpBETriggerR * (ask - sl), _Digits) : "";
+      PrintFormat("Kauf %.2f Lot @ %s | SL %s | Risiko %.2f %s (%.1f %%)%s",
+                  lots, DoubleToString(ask, _Digits), DoubleToString(sl, _Digits),
+                  risk, ccy, riskPc, be);
+     }
   }
 
 //--- Optimierungskriterium: Profit-Faktor (bei < 50 Trades = 0)
