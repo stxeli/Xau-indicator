@@ -97,9 +97,33 @@ Vor dem Einbau habe ich die SMC-Logik der beiden LuxAlgo-Skripte (Liquidity Swee
 
 **Ergebnis:** Als eigene Einstiegssignale haben SMC und Sweeps bei Gold keinen messbaren Vorteil, selbst ohne Kosten liegen sie auf Münzwurf-Niveau. Als Zusatzfilter senkt die Marktstruktur den Drawdown, kostet aber etwas Gewinn. Beide Filter sind im Bot als Schalter eingebaut und standardmäßig aus.
 
+## Scalping-Test (16 Jahre, M1-Daten)
+Getestet mit echten Spreads aus den Daten:
+
+| Scalping-Ansatz | Trades/Jahr | Profitfaktor | Jahre im Plus |
+|---|---|---|---|
+| Dip-Kauf in der Asien-Session (M5) | ~720 | 0,71 (ohne Zusatzkosten) | 0 / 16 |
+| RSI(2)-Umkehr ganztags, Long/Short (M5) | ~5.300 | 0,68 | 0 / 16 |
+| Momentum-Scalper, Long/Short (M5) | ~5.100 | 0,76 (ohne Zusatzkosten) | 0 / 16 |
+| SMC: Sweep + CHoCH (M15) | ~90 | 0,75 | 0 / 16 |
+| London-Breakout (korrekte Stop-Ausführung) | ~190 | ≈1,0, über 16 Jahre −179 R | 5 / 16 |
+
+Kein Scalping-Ansatz war profitabel. Der London-Breakout sah zuerst mit Profitfaktor 1,28 hervorragend aus. Das kam aber nur daher, dass die Simulation zum Eröffnungskurs der Ausbruchskerze kaufte, den es in Wirklichkeit nicht gibt. Viele verkaufte „Scalping-Bots" zeigen genau solche geschönten Backtests oder arbeiten mit Martingale bzw. Grid.
+
+## Broker-Wahl ist entscheidend
+GDM öffnet Gold anscheinend ganzjährig um 23:05 UTC (im Sommer = 19:05 NY) und berechnet den Swap um 00:00 UTC, also mitten im Trade. Ein Broker mit **New-York-Serverzeit (UTC+2 im Winter / UTC+3 im Sommer)** öffnet um 18:00 NY, und der Trade läuft ohne Swap.
+
+| 0,01 Lot, Simulation | 2023 | 2024 | 2025 | 2026 (bis 19.11.) | Profitfaktor |
+|---|---|---|---|---|---|
+| GDM (Einstieg 23:05 UTC, Swap) | +40 $ | +49 $ | −42 $ | +188 $ | 1,07 |
+| Broker mit NY-Serverzeit (18:00 NY, kein Swap) | +113 $ | +131 $ | +221 $ | +446 $ | 1,34 |
+
+Einstellung für so einen Broker: `InpGMTOffset = 2`, `InpDSTRule = DST_US`.
+
 ## Einstellungen
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
+| `InpEntryWinMin` | 75 | Einstiegsfenster ab 18:00 NY in Minuten. Der Bot kauft beim ersten Kurs nach der Wiedereröffnung, auch wenn der Broker später öffnet |
 | `InpGMTOffset` / `InpDSTRule` | 0 / keine | Serverzeit für GDM. Bei anderem Broker anpassen, der EA warnt im Live-Betrieb, wenn es nicht passt |
 | `InpDayFilter` | true | Nur kaufen, wenn Gold seit `InpDayStartNY` (03:00 NY) gestiegen ist |
 | `InpSLxATR` | 1.0 | Stop-Loss = 1 × Tages-ATR |

@@ -22,6 +22,11 @@
 //|  Test 2011-2026: SMC als Einstiegssignal hat keinen Vorteil,     |
 //|  die Struktur als Zusatzfilter senkt den Drawdown.               |
 //|                                                                  |
+//| v3.10 - Einstiegsfenster 75 Minuten: kauft beim ersten Kurs nach |
+//|  der Wiedereroeffnung, auch wenn der Broker spaeter oeffnet      |
+//|  (GDM: 23:05 UTC = im Sommer 19:05 NY). Journal meldet, warum    |
+//|  an einem Tag kein Trade kam.                                    |
+//|                                                                  |
 //| Lizenz: Die SMC- und Sweep-Logik ist eine Adaption von Skripten  |
 //| von LuxAlgo (https://www.luxalgo.com), lizenziert unter          |
 //| CC BY-NC-SA 4.0 (creativecommons.org/licenses/by-nc-sa/4.0/).    |
@@ -30,7 +35,7 @@
 //| gleichen Bedingungen.                                            |
 //+------------------------------------------------------------------+
 #property copyright "Elias Stollberg; SMC-/Sweep-Logik (c) LuxAlgo, CC BY-NC-SA 4.0"
-#property version   "3.00"
+#property version   "3.10"
 
 #include <Trade\Trade.mqh>
 
@@ -49,7 +54,7 @@ enum ENUM_SL_MODE
 
 input group "Zeit"
 input int             InpEntryHourNY    = 18;       // Einstieg: Stunde in New-York-Zeit
-input int             InpEntryWindowMin = 15;       // Einstieg nur in den ersten X Minuten
+input int             InpEntryWinMin    = 75;       // Einstiegsfenster in Minuten ab Einstiegszeit (erster Kurs nach Oeffnung)
 input int             InpHoldHours      = 9;        // Haltedauer in Stunden
 input bool            InpTradeMon       = true;     // Montag
 input bool            InpTradeTue       = true;     // Dienstag
@@ -100,6 +105,8 @@ CTrade   trade;
 int      hATR = INVALID_HANDLE;
 int      hEMA = INVALID_HANDLE;
 long     g_lastEntryDay  = -1;
+long     g_missedDay     = -1;   // Tag, fuer den "Fenster verpasst" schon gemeldet wurde
+long     g_spreadDay     = -1;   // Tag, an dem der Spread im Fenster zu hoch war
 datetime g_lastModifyTry = 0;
 
 //--- Hilfsfunktionen Datum ------------------------------------------
@@ -491,19 +498,33 @@ void OnTick()
    MqlDateTime n;
    TimeToStruct(ny, n);
 
-   if(n.hour != InpEntryHourNY || n.min >= InpEntryWindowMin)
+   int  minsAfter = (n.hour - InpEntryHourNY) * 60 + n.min;   // Minuten seit Einstiegszeit
+   long nyDay     = (long)(ny / 86400);
+
+   // Fenster vorbei, ohne dass gekauft oder bewusst ausgelassen wurde -> einmal melden
+   if(minsAfter >= InpEntryWinMin && nyDay != g_lastEntryDay && nyDay != g_missedDay &&
+      DayAllowed(n.day_of_week))
+     {
+      PrintFormat("Kein Trade heute: im Einstiegsfenster (%d Min. ab %02d:00 NY) %s.",
+                  InpEntryWinMin, InpEntryHourNY,
+                  g_spreadDay == nyDay ? "war der Spread immer zu hoch" : "kam kein Kurs (Markt geschlossen?)");
+      g_missedDay = nyDay;
+     }
+
+   if(minsAfter < 0 || minsAfter >= InpEntryWinMin)
       return;
    if(!DayAllowed(n.day_of_week))
       return;
-
-   long nyDay = (long)(ny / 86400);
    if(nyDay == g_lastEntryDay)
       return;
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    if(InpMaxSpreadUSD > 0.0 && ask - bid > InpMaxSpreadUSD)
+     {
+      g_spreadDay = nyDay;
       return; // Spread zu hoch -> innerhalb des Fensters erneut versuchen
+     }
 
    double atr[1];
    if(CopyBuffer(hATR, 0, 1, 1, atr) != 1 || atr[0] <= 0.0)
