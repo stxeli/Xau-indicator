@@ -13,9 +13,24 @@
 //|  - Trendfilter standardmaessig aus (hat im Test geschadet).      |
 //|  - Stop-Loss 1 x ATR(D1) als Notbremse, Break-Even optional.     |
 //|  - Spread-Grenze in $, Zeit-Pruefung im Live-Betrieb.            |
+//|                                                                  |
+//| v3.00 - Smart Money Concepts als zuschaltbare Filter:            |
+//|  - Marktstruktur (BOS/CHoCH) nach der Leg-Logik aus              |
+//|    "Smart Money Concepts [LuxAlgo]"                              |
+//|  - Liquidity Sweeps nach "Liquidity Sweeps [LuxAlgo]"            |
+//|    (Modus "Only Wicks")                                          |
+//|  Test 2011-2026: SMC als Einstiegssignal hat keinen Vorteil,     |
+//|  die Struktur als Zusatzfilter senkt den Drawdown.               |
+//|                                                                  |
+//| Lizenz: Die SMC- und Sweep-Logik ist eine Adaption von Skripten  |
+//| von LuxAlgo (https://www.luxalgo.com), lizenziert unter          |
+//| CC BY-NC-SA 4.0 (creativecommons.org/licenses/by-nc-sa/4.0/).    |
+//| Diese Datei steht deshalb ebenfalls unter CC BY-NC-SA 4.0:       |
+//| nur nicht-kommerzielle Nutzung, Namensnennung, Weitergabe unter  |
+//| gleichen Bedingungen.                                            |
 //+------------------------------------------------------------------+
-#property copyright "Elias Stollberg"
-#property version   "2.00"
+#property copyright "Elias Stollberg; SMC-/Sweep-Logik (c) LuxAlgo, CC BY-NC-SA 4.0"
+#property version   "3.00"
 
 #include <Trade\Trade.mqh>
 
@@ -49,6 +64,14 @@ input group "Tages-Filter"
 input bool   InpDayFilter  = true; // Nur kaufen, wenn Gold seit Tagesbeginn gestiegen ist
 input int    InpDayStartNY = 3;    // Tagesbeginn (Stunde NY), 3 = London-Eroeffnung
 input double InpDayMinATR  = 0.0;  // Mindest-Anstieg in x ATR(D1), 0 = jeder Anstieg
+
+input group "Smart Money Concepts (LuxAlgo-Logik)"
+input bool            InpSMCFilter   = false;     // Nur kaufen, wenn Marktstruktur bullisch (BOS/CHoCH) - sicherer, etwas weniger Gewinn
+input ENUM_TIMEFRAMES InpSMCTF       = PERIOD_H1; // Zeitrahmen fuer Struktur und Sweeps
+input int             InpSMCSize     = 5;         // Interne Struktur-Laenge (LuxAlgo: 5)
+input bool            InpSweepFilter = false;     // Nur kaufen nach bullischem Liquidity Sweep seit Tagesbeginn (im Test schlechter)
+input int             InpSweepLen    = 5;         // Swing-Laenge fuer Sweeps (LuxAlgo: 5)
+input int             InpSMCBars     = 500;       // Anzahl Kerzen fuer die Berechnung
 
 input group "Stop-Loss"
 input ENUM_SL_MODE InpSLMode    = SL_MODE_ATR; // Art des Stop-Loss
@@ -229,6 +252,118 @@ ulong FindPosition()
    return 0;
   }
 
+//--- Smart Money Concepts --------------------------------------------
+// Interne Marktstruktur nach der Leg-Logik aus "Smart Money Concepts [LuxAlgo]":
+// Ein Pivot-Hoch (-Tief) entsteht, wenn die Kerze vor 'size' Bars hoeher (tiefer)
+// ist als alle 'size' Kerzen danach. BOS/CHoCH, sobald der Schlusskurs das letzte
+// Pivot-Level kreuzt. Rueckgabe: +1 bullisch, -1 baerisch, 0 unbekannt.
+int StructureBias(ENUM_TIMEFRAMES tf, int size, int count)
+  {
+   MqlRates r[];
+   int got = CopyRates(_Symbol, tf, 1, count, r);   // nur geschlossene Kerzen, aelteste zuerst
+   if(got <= size + 1)
+      return 0;
+
+   int    leg = 0, bias = 0;
+   double hiLvl = 0.0, loLvl = 0.0;
+   bool   hiX = true, loX = true;                    // true = Level schon gekreuzt/ungueltig
+
+   for(int t = 0; t < got; t++)
+     {
+      if(t >= size)
+        {
+         double hMax = r[t - size + 1].high;
+         double lMin = r[t - size + 1].low;
+         for(int k = t - size + 2; k <= t; k++)
+           {
+            hMax = MathMax(hMax, r[k].high);
+            lMin = MathMin(lMin, r[k].low);
+           }
+         int prev = leg;
+         if(r[t - size].high > hMax)
+            leg = 0;                                 // neues baerisches Leg -> Pivot-Hoch
+         else if(r[t - size].low < lMin)
+            leg = 1;                                 // neues bullisches Leg -> Pivot-Tief
+         if(leg != prev)
+           {
+            if(leg == 1) { loLvl = r[t - size].low;  loX = false; }
+            else         { hiLvl = r[t - size].high; hiX = false; }
+           }
+        }
+      if(t > 0 && !hiX && r[t].close > hiLvl && r[t - 1].close <= hiLvl)
+        {
+         bias = 1;                                   // bullischer BOS / CHoCH
+         hiX  = true;
+        }
+      if(t > 0 && !loX && r[t].close < loLvl && r[t - 1].close >= loLvl)
+        {
+         bias = -1;                                  // baerischer BOS / CHoCH
+         loX  = true;
+        }
+     }
+   return bias;
+  }
+
+// Liquidity Sweep nach "Liquidity Sweeps [LuxAlgo]", Modus "Only Wicks":
+// Docht unter ein noch unberuehrtes Pivot-Tief, Schlusskurs wieder darueber.
+// true, wenn seit 'since' (Serverzeit) mindestens ein bullischer Sweep stattfand.
+bool BullishSweepSince(ENUM_TIMEFRAMES tf, int len, datetime since, int count)
+  {
+   MqlRates r[];
+   int got = CopyRates(_Symbol, tf, 1, count, r);
+   if(got <= 2 * len + 1)
+      return false;
+
+   double pPrice[];
+   bool   pWick[];
+   bool   pAlive[];
+   ArrayResize(pPrice, got);
+   ArrayResize(pWick, got);
+   ArrayResize(pAlive, got);
+   int  np    = 0;
+   bool found = false;
+
+   for(int t = 0; t < got; t++)
+     {
+      // Pivot-Tief bestaetigen (len Kerzen links und rechts hoeher)
+      int p = t - len;
+      if(p - len >= 0)
+        {
+         bool isPivot = true;
+         for(int k = p - len; k <= t; k++)
+            if(k != p && r[k].low <= r[p].low)
+              {
+               isPivot = false;
+               break;
+              }
+         if(isPivot)
+           {
+            pPrice[np] = r[p].low;
+            pWick[np]  = false;
+            pAlive[np] = true;
+            np++;
+           }
+        }
+      for(int i = 0; i < np; i++)
+        {
+         if(!pAlive[i])
+            continue;
+         if(r[t].close < pPrice[i])
+           {
+            pAlive[i] = false;                       // Level gebrochen -> keine Liquiditaet mehr
+            continue;
+           }
+         if(!pWick[i] && r[t].low < pPrice[i] && r[t].close > pPrice[i])
+           {
+            pWick[i] = true;                         // Sweep: nur Docht, Schluss darueber
+            if(r[t].time >= since)
+               found = true;
+           }
+        }
+     }
+   return found;
+  }
+
 //--- Break-Even ------------------------------------------------------
 // Sobald der Gewinn >= InpBETriggerR * Anfangs-SL-Abstand ist, wird der
 // SL auf Einstieg + InpBEOffset gezogen.
@@ -286,9 +421,15 @@ int OnInit()
       Print("Fehler: InpBETriggerR muss groesser 0 sein.");
       return INIT_PARAMETERS_INCORRECT;
      }
-   if(InpDayFilter && (InpDayStartNY < 0 || InpDayStartNY >= InpEntryHourNY))
+   if((InpDayFilter || InpSweepFilter) && (InpDayStartNY < 0 || InpDayStartNY >= InpEntryHourNY))
      {
       Print("Fehler: InpDayStartNY muss zwischen 0 und der Einstiegsstunde liegen.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if((InpSMCFilter || InpSweepFilter) &&
+      (InpSMCSize < 1 || InpSweepLen < 1 || InpSMCBars < 50))
+     {
+      Print("Fehler: SMC-Einstellungen ungueltig (Laengen >= 1, Kerzen >= 50).");
       return INIT_PARAMETERS_INCORRECT;
      }
 
@@ -369,9 +510,9 @@ void OnTick()
       return; // ATR noch nicht bereit -> naechster Tick
 
    //--- 3) Tages-Filter: Gold muss seit Tagesbeginn (03:00 NY) gestiegen sein
+   datetime srvStart = srv - ((n.hour - InpDayStartNY) * 3600 + n.min * 60 + n.sec);
    if(InpDayFilter)
      {
-      datetime srvStart = srv - ((n.hour - InpDayStartNY) * 3600 + n.min * 60 + n.sec);
       int sh = iBarShift(_Symbol, PERIOD_M1, srvStart, false);
       if(sh < 0)
          return; // M1-Historie noch nicht geladen
@@ -385,7 +526,26 @@ void OnTick()
         }
      }
 
-   //--- 4) Optionaler H4-Trendfilter
+   //--- 4) Smart Money Concepts (optional)
+   if(InpSMCFilter)
+     {
+      int bias = StructureBias(InpSMCTF, InpSMCSize, InpSMCBars);
+      if(bias != 1)
+        {
+         PrintFormat("Kein Trade heute: Marktstruktur %s ist %s.", EnumToString(InpSMCTF),
+                     bias == -1 ? "baerisch" : "unklar");
+         g_lastEntryDay = nyDay;
+         return;
+        }
+     }
+   if(InpSweepFilter && !BullishSweepSince(InpSMCTF, InpSweepLen, srvStart, InpSMCBars))
+     {
+      PrintFormat("Kein Trade heute: kein bullischer Liquidity Sweep seit %02d:00 NY.", InpDayStartNY);
+      g_lastEntryDay = nyDay;
+      return;
+     }
+
+   //--- 5) Optionaler H4-Trendfilter
    if(InpTrendH4)
      {
       double ema[1];
@@ -398,14 +558,14 @@ void OnTick()
         }
      }
 
-   //--- 5) Stop-Loss
+   //--- 6) Stop-Loss
    double slDist = (InpSLMode == SL_MODE_ATR) ? InpSLxATR * atr[0] : InpSLFixed;
    double sl     = ask - slDist;
    if(bid - sl < MinStopDistance())
       sl = bid - MinStopDistance(); // Mindestabstand des Brokers
    sl = NormPrice(sl);
 
-   //--- 6) Lots, Risiko, Margin
+   //--- 7) Lots, Risiko, Margin
    double lossPerLot = LossPerLot(ask, sl);
    if(lossPerLot <= 0.0)
       return;
@@ -432,7 +592,7 @@ void OnTick()
       return;
      }
 
-   //--- 7) Kaufen
+   //--- 8) Kaufen
    if(trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "GoldOvernight"))
      {
       g_lastEntryDay = nyDay;

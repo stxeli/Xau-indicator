@@ -82,6 +82,21 @@ Gesamt: 14 von 16 Jahren im Plus (nur Spread) bzw. 12 von 16 (mit 0,30 $ Zusatzk
 
 **Achtung:** Vergangene Ergebnisse garantieren nichts. 2014 und 2018 waren Verlustjahre. Der Vorteil pro Trade ist klein, deshalb muss der Spread niedrig sein.
 
+## Version 3.00 – Smart Money Concepts (LuxAlgo-Logik)
+Vor dem Einbau habe ich die SMC-Logik der beiden LuxAlgo-Skripte (Liquidity Sweeps, Marktstruktur BOS/CHoCH) auf denselben 16 Jahren getestet, mit Spread plus 0,30 $ Kosten:
+
+| Variante | Profitfaktor | Jahre im Plus |
+|---|---|---|
+| SMC-Einstieg: nach Sweep sofort umkehren (M15) | 0,61 | 0 / 16 |
+| SMC-Einstieg: Sweep + CHoCH (M15) | 0,75 | 0 / 16 |
+| SMC-Einstieg: Sweep + CHoCH (H1) | 0,90 | 4 / 16 |
+| Sweep + CHoCH (H1) ganz ohne Kosten | 1,01 | 7 / 16 |
+| **Overnight v2.00** | **1,18** | **12 / 16** |
+| Overnight + SMC-Strukturfilter (H1 bullisch) | 1,16, Drawdown 7,3 R statt 12,4 R | 12 / 16 |
+| Overnight + Liquidity-Sweep-Filter | 1,11 | 7 / 16 |
+
+**Ergebnis:** Als eigene Einstiegssignale haben SMC und Sweeps bei Gold keinen messbaren Vorteil, selbst ohne Kosten liegen sie auf Münzwurf-Niveau. Als Zusatzfilter senkt die Marktstruktur den Drawdown, kostet aber etwas Gewinn. Beide Filter sind im Bot als Schalter eingebaut und standardmäßig aus.
+
 ## Einstellungen
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
@@ -93,8 +108,15 @@ Gesamt: 14 von 16 Jahren im Plus (nur Spread) bzw. 12 von 16 (mit 0,30 $ Zusatzk
 | `InpMaxRiskPct` | 2.0 | Notbremse: kein Trade, wenn mehr als 2 % riskiert würden |
 | `InpMaxSpreadUSD` | 0.60 | Kein Einstieg bei höherem Spread (wartet im 15-Minuten-Fenster) |
 | `InpTrendH4` | false | Alter H4-Trendfilter |
+| `InpSMCFilter` | false | Nur kaufen, wenn die Marktstruktur bullisch ist (letzter BOS/CHoCH nach oben). Sicherer, etwas weniger Gewinn |
+| `InpSMCTF` / `InpSMCSize` | H1 / 5 | Zeitrahmen und Länge der internen Struktur (wie LuxAlgo) |
+| `InpSweepFilter` | false | Nur kaufen nach bullischem Liquidity Sweep seit 03:00 NY (im Test schlechter) |
+| `InpSweepLen` | 5 | Swing-Länge für Sweeps (wie LuxAlgo „Swings") |
 
 ## Installation und Test
 1. Datei nach `MQL5/Experts/` kopieren und in MetaEditor kompilieren (F7).
 2. Strategietester: XAUUSD, H1, „Jeder Tick basierend auf echten Ticks", Einlage 5.000 $.
 3. Im Journal steht zu Beginn eine Zeile `Zeit-Check: Serverzeit … = New York …`. Die NY-Zeit muss stimmen.
+
+## Lizenz
+Die SMC- und Sweep-Logik in `mt5/GoldOvernight.mq5` ist eine Adaption der TradingView-Skripte „Smart Money Concepts [LuxAlgo]" und „Liquidity Sweeps [LuxAlgo]" (© LuxAlgo, [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). Die Datei steht deshalb ebenfalls unter CC BY-NC-SA 4.0. Das heißt: nur nicht-kommerzielle Nutzung, Namensnennung, und Weitergabe nur unter denselben Bedingungen. Verkaufen darfst du den Bot nicht.
