@@ -48,7 +48,7 @@ Der Broker GlobalDynamicMarkets läuft auf **UTC+0 ohne Sommerzeit**. Eingestell
 ### Was die Daten zeigen
 | Befund (2011–2026) | Konsequenz in v2.00 |
 |---|---|
-| Gold steigt im Fenster 18:00–03:00 NY in 14 von 16 Jahren (auch 2026: +6,5 %, obwohl Gold −26 %) | Kernidee bleibt |
+| Gold steigt im Fenster 18:00–03:00 NY in 14 von 16 Jahren (auch 2026, obwohl Gold seit Jahresbeginn rund 15 % gefallen ist) | Kernidee bleibt |
 | Nach einem positiven US-Handelstag ist der Effekt viel stärker (Profitfaktor 1,18 statt 0,93 nach Minus-Tagen) | Neuer Tages-Filter |
 | H4-Trendfilter schadet (−13,8 R statt +3,3 R) | Standardmäßig aus |
 | Stop-Loss 0,5 × ATR schadet, 1 × ATR wird fast nie getroffen | SL 1 × ATR als Notbremse |
