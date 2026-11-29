@@ -120,6 +120,22 @@ Getestet mit echten Spreads aus den Daten:
 
 Kein Scalping-Ansatz war profitabel. Der London-Breakout sah zuerst mit Profitfaktor 1,28 hervorragend aus. Das kam aber nur daher, dass die Simulation zum Eröffnungskurs der Ausbruchskerze kaufte, den es in Wirklichkeit nicht gibt. Viele verkaufte „Scalping-Bots" zeigen genau solche geschönten Backtests oder arbeiten mit Martingale bzw. Grid.
 
+## Session-Test: London und New York (16 Jahre, M1-Daten, Kosten inkl.)
+Jede Idee wurde getrennt auf 2011–2018 und 2019–2026 geprüft. Rein käme nur, was in beiden Hälften hält.
+
+| Session-Idee | Profitfaktor | 2011–2018 | 2019–2026 | Jahre im Plus |
+|---|---|---|---|---|
+| Tag-Session short (03–17 NY) | 1,02 | +26 R | −50 R | 7 / 16 |
+| Tag-Session short, nur im Abwärtstrend (SMA50) | 1,12 | +37 R | −1 R | 9 / 16 |
+| Tag-Session long, nur im Aufwärtstrend (SMA50) | 1,00 | −22 R | +27 R | 7 / 16 |
+| NY-Vormittag short im Abwärtstrend (08–12 NY) | 0,98 | −10 R | −9 R | 6 / 16 |
+| Short vor dem London-PM-Fix (08–10 NY) | 0,99 | −9 R | −16 R | 5 / 16 |
+| NY-Open-Momentum (10–16 NY) | 0,96 | −15 R | −30 R | 3 / 16 |
+| London-Open-Momentum (04–08 NY) | 0,95 | −13 R | −25 R | 5 / 16 |
+| **Wiedereröffnung 18:00 NY (Overnight)** | **1,18–1,29** | positiv | positiv | **12–14 / 16** |
+
+Die erste Version dieses Tests zeigte für „short im Abwärtstrend" 16 von 16 Plusjahren. Das kam aber von einem Lookahead-Fehler: Die Tageskerze war beim Einstieg noch gar nicht fertig. Korrigiert bleibt kein Vorteil. Zusammen mit dem Overnight-Bot würden sogar weniger Jahre im Plus liegen (9 statt 11 von 15). Deshalb handeln beide Bots nur die Wiedereröffnung.
+
 ## Broker-Wahl ist entscheidend
 GDM öffnet Gold anscheinend ganzjährig um 23:05 UTC (im Sommer = 19:05 NY) und berechnet den Swap um 00:00 UTC, also mitten im Trade. Ein Broker mit **New-York-Serverzeit (UTC+2 im Winter / UTC+3 im Sommer)** öffnet um 18:00 NY, und der Trade läuft ohne Swap.
 
