@@ -142,5 +142,23 @@ Einstellung für so einen Broker: `InpGMTOffset = 2`, `InpDSTRule = DST_US`.
 2. Strategietester: XAUUSD, H1, „Jeder Tick basierend auf echten Ticks", Einlage 5.000 $.
 3. Im Journal steht zu Beginn eine Zeile `Zeit-Check: Serverzeit … = New York …`. Die NY-Zeit muss stimmen.
 
+---
+
+# MT5-EA: GoldScalper (`mt5/GoldScalper.mq5`) – nur für Demo
+Kurzer Long-Scalp direkt nach der Wiedereröffnung um **18:00 New York** (Mo–Do). Ziel und Stop liegen je bei 1 × ATR(H1), Ausstieg spätestens nach 3 Stunden. Weiche Bestätigung: kein Trade, wenn Gold seit 03:00 NY um mehr als 0,3 × Tages-ATR gefallen ist. SMC-Struktur und Liquidity Sweep sind wie beim Overnight-Bot zuschaltbar. Eigene Magic-Nummer (260002), damit beide Bots parallel laufen können.
+
+**Ehrliches Testergebnis 2011–2026 (M1-Daten, Spread + 0,10 $):**
+
+| | Wert |
+|---|---|
+| Trades pro Woche | ca. 2,7 |
+| Profitfaktor über 16 Jahre | 0,97 |
+| Jahre im Plus | 6 von 16 |
+| 2023–2025 | im Plus (+27,7 R) |
+| 11.02.–19.11.2026 (0,01 Lot) | etwa ±0 (+20 $) |
+| Mit GDM-Öffnung (23:05 UTC) und Swap | Profitfaktor 0,92, nur 2 von 16 Jahren im Plus |
+
+Scalping hat bei Gold nach Kosten keinen nachgewiesenen Vorteil. Der Overnight-Bot war im gleichen Test deutlich besser (Profitfaktor 1,29, 14 von 16 Jahren im Plus). Der Scalper ist nur für Demo-Tests gedacht.
+
 ## Lizenz
-Die SMC- und Sweep-Logik in `mt5/GoldOvernight.mq5` ist eine Adaption der TradingView-Skripte „Smart Money Concepts [LuxAlgo]" und „Liquidity Sweeps [LuxAlgo]" (© LuxAlgo, [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). Die Datei steht deshalb ebenfalls unter CC BY-NC-SA 4.0. Das heißt: nur nicht-kommerzielle Nutzung, Namensnennung, und Weitergabe nur unter denselben Bedingungen. Verkaufen darfst du den Bot nicht.
+Die SMC- und Sweep-Logik in `mt5/GoldOvernight.mq5` und `mt5/GoldScalper.mq5` ist eine Adaption der TradingView-Skripte „Smart Money Concepts [LuxAlgo]" und „Liquidity Sweeps [LuxAlgo]" (© LuxAlgo, [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). Beide Dateien stehen deshalb ebenfalls unter CC BY-NC-SA 4.0. Das heißt: nur nicht-kommerzielle Nutzung, Namensnennung, und Weitergabe nur unter denselben Bedingungen. Verkaufen darfst du den Bot nicht.
