@@ -1,27 +1,29 @@
 //+------------------------------------------------------------------+
 //| GoldOvernight.mq5                                                |
-//| Kauft XAUUSD zur Einstiegszeit (New York) und schliesst          |
-//| nach N Stunden. Standard: 18:00 NY, 9 h halten, Mo-Do.           |
+//| Kauft XAUUSD um 18:00 New York (Wiedereroeffnung nach der        |
+//| Tagespause) und schliesst nach 9 Stunden (03:00 NY), Mo-Do.      |
 //| Nur fuer Backtests / Demokonto gedacht.                          |
 //|                                                                  |
-//| v1.10 - Aenderungen nach dem Backtest 2026:                      |
-//|  - Stop-Loss ist Pflicht (x ATR(D1) oder fester Abstand)         |
-//|  - SL wird automatisch auf Break-Even gezogen                    |
-//|  - Lotgroesse nach Risiko in % vom Konto                         |
-//|  - Notbremse: kein Trade, wenn das Risiko zu gross ist           |
-//|  - Margin-Pruefung vor jeder Order                               |
-//|  - Trendfilter (H4-EMA) standardmaessig an                       |
+//| v2.00 - Ergebnis der Datenanalyse 2011-2026 (M1-Daten):          |
+//|  - Server-Zeit: GDM laeuft auf UTC+0 ohne Sommerzeit. Mit der    |
+//|    alten Einstellung (UTC+2, US) kaufte der EA erst um 20/21 Uhr |
+//|    NY und verpasste die besten Stunden.                          |
+//|  - Tages-Filter: nur kaufen, wenn Gold seit 03:00 NY gestiegen   |
+//|    ist (positiver US-Handelstag).                                |
+//|  - Trendfilter standardmaessig aus (hat im Test geschadet).      |
+//|  - Stop-Loss 1 x ATR(D1) als Notbremse, Break-Even optional.     |
+//|  - Spread-Grenze in $, Zeit-Pruefung im Live-Betrieb.            |
 //+------------------------------------------------------------------+
 #property copyright "Elias Stollberg"
-#property version   "1.10"
+#property version   "2.00"
 
 #include <Trade\Trade.mqh>
 
 enum ENUM_SERVER_DST
   {
-   DST_NONE = 0, // Server ohne Sommerzeit
-   DST_US   = 1, // Server wechselt mit US-Sommerzeit (haeufigster Fall)
-   DST_EU   = 2  // Server wechselt mit EU-Sommerzeit
+   DST_NONE = 0, // Keine Sommerzeit (z.B. GDM, UTC+0)
+   DST_US   = 1, // Wechselt mit US-Sommerzeit
+   DST_EU   = 2  // Wechselt mit EU-Sommerzeit
   };
 
 enum ENUM_SL_MODE
@@ -31,21 +33,26 @@ enum ENUM_SL_MODE
   };
 
 input group "Zeit"
-input int             InpEntryHourNY     = 18;     // Einstieg: Stunde in New-York-Zeit
-input int             InpEntryWindowMin  = 15;     // Einstieg nur in den ersten X Minuten
-input int             InpHoldHours       = 9;      // Haltedauer in Stunden
-input bool            InpTradeMon        = true;   // Montag
-input bool            InpTradeTue        = true;   // Dienstag
-input bool            InpTradeWed        = true;   // Mittwoch
-input bool            InpTradeThu        = true;   // Donnerstag
-input bool            InpTradeFri        = false;  // Freitag (Wochenende -> aus)
-input bool            InpTradeSun        = false;  // Sonntagabend
-input int             InpServerUTCOffset = 2;      // Server-Offset zu UTC im WINTER
-input ENUM_SERVER_DST InpServerDST       = DST_US; // Sommerzeit-Regel des Servers
+input int             InpEntryHourNY    = 18;       // Einstieg: Stunde in New-York-Zeit
+input int             InpEntryWindowMin = 15;       // Einstieg nur in den ersten X Minuten
+input int             InpHoldHours      = 9;        // Haltedauer in Stunden
+input bool            InpTradeMon       = true;     // Montag
+input bool            InpTradeTue       = true;     // Dienstag
+input bool            InpTradeWed       = true;     // Mittwoch
+input bool            InpTradeThu       = true;     // Donnerstag
+input bool            InpTradeFri       = false;    // Freitag (Wochenende -> aus)
+input bool            InpTradeSun       = false;    // Sonntagabend (Wochenoeffnung, im Test schlecht)
+input int             InpGMTOffset      = 0;        // Server: UTC-Offset im Winter (GDM = 0)
+input ENUM_SERVER_DST InpDSTRule        = DST_NONE; // Server: Sommerzeit-Regel (GDM = keine)
+
+input group "Tages-Filter"
+input bool   InpDayFilter  = true; // Nur kaufen, wenn Gold seit Tagesbeginn gestiegen ist
+input int    InpDayStartNY = 3;    // Tagesbeginn (Stunde NY), 3 = London-Eroeffnung
+input double InpDayMinATR  = 0.0;  // Mindest-Anstieg in x ATR(D1), 0 = jeder Anstieg
 
 input group "Stop-Loss"
 input ENUM_SL_MODE InpSLMode    = SL_MODE_ATR; // Art des Stop-Loss
-input double       InpSLATR     = 0.5;         // SL-Abstand in x ATR(D1) (Art ATR)
+input double       InpSLxATR    = 1.0;         // SL-Abstand in x ATR(D1) (Art ATR)
 input int          InpATRPeriod = 14;          // ATR-Periode (D1)
 input double       InpSLFixed   = 30.0;        // SL-Abstand im Preis, 30 = 30 $ (Art fest)
 
@@ -55,16 +62,16 @@ input double InpBETriggerR = 0.5;  // Ausloesen bei Gewinn >= x * SL-Abstand
 input double InpBEOffset   = 0.5;  // Neuer SL = Einstieg + x $ (deckt Kosten)
 
 input group "Risiko / Position"
-input double InpRiskPercent    = 1.0;  // Risiko pro Trade in % (0 = fixe Lots)
-input double InpMaxRiskPercent = 5.0;  // Notbremse: kein Trade ueber x % Risiko (0 = aus)
-input double InpLots           = 0.01; // Fixe Lotgroesse (nur wenn Risiko = 0)
-input double InpLotsPer10k     = 0.0;  // >0: Lots je 10.000 Equity (nur wenn Risiko = 0)
-input int    InpMaxSpreadPts   = 0;    // Max. Spread in Punkten, 0 = aus
+input double InpRiskPercent  = 1.0;  // Risiko pro Trade in % (0 = fixe Lots)
+input double InpMaxRiskPct   = 2.0;  // Notbremse: kein Trade ueber x % Risiko (0 = aus)
+input double InpLots         = 0.01; // Fixe Lotgroesse (nur wenn Risiko = 0)
+input double InpLotsPer10k   = 0.0;  // >0: Lots je 10.000 Equity (nur wenn Risiko = 0)
+input double InpMaxSpreadUSD = 0.60; // Max. Spread in $ beim Einstieg (0 = aus)
 
 input group "Filter"
-input bool   InpTrendFilter = true;   // Nur kaufen, wenn H4-Close > EMA
-input int    InpEMAPeriod   = 200;    // EMA-Periode (H4)
-input long   InpMagic       = 260001;
+input bool   InpTrendH4   = false;  // Nur kaufen, wenn H4-Close > EMA (im Test schaedlich)
+input int    InpEMAPeriod = 200;    // EMA-Periode (H4)
+input long   InpMagic     = 260001;
 
 CTrade   trade;
 int      hATR = INVALID_HANDLE;
@@ -125,9 +132,9 @@ bool IsEUDST(datetime utc)
 
 datetime ServerToUTC(datetime srv)
   {
-   datetime u = srv - InpServerUTCOffset * 3600;
-   bool dst = (InpServerDST == DST_US && IsUSDST(u)) ||
-              (InpServerDST == DST_EU && IsEUDST(u));
+   datetime u = srv - InpGMTOffset * 3600;
+   bool dst = (InpDSTRule == DST_US && IsUSDST(u)) ||
+              (InpDSTRule == DST_EU && IsEUDST(u));
    if(dst)
       u -= 3600;
    return u;
@@ -195,7 +202,7 @@ double NormalizeLots(double lots)
    return NormalizeDouble(lots, digits);
   }
 
-// Lots nach Risiko in % (Standard) oder wie bisher fix / je 10.000 Equity
+// Lots nach Risiko in % (Standard) oder fix / je 10.000 Equity
 double CalcLots(double lossPerLot)
   {
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
@@ -224,18 +231,17 @@ ulong FindPosition()
 
 //--- Break-Even ------------------------------------------------------
 // Sobald der Gewinn >= InpBETriggerR * Anfangs-SL-Abstand ist, wird der
-// SL auf Einstieg + InpBEOffset gezogen. Danach kann der Trade nicht
-// mehr ins Minus laufen (ausser bei Kursluecken).
+// SL auf Einstieg + InpBEOffset gezogen.
 void ManageBreakEven(ulong ticket)
   {
    if(!InpUseBE || !PositionSelectByTicket(ticket))
       return;
 
-   bool   isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+   bool   isBuy  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
    double openPx = PositionGetDouble(POSITION_PRICE_OPEN);
-   double curSL = PositionGetDouble(POSITION_SL);
-   double curTP = PositionGetDouble(POSITION_TP);
-   double half  = TickSize() / 2.0;
+   double curSL  = PositionGetDouble(POSITION_SL);
+   double curTP  = PositionGetDouble(POSITION_TP);
+   double half   = TickSize() / 2.0;
 
    if(curSL <= 0.0)
       return; // ohne SL kein Bezugswert
@@ -244,7 +250,7 @@ void ManageBreakEven(ulong ticket)
 
    double price = isBuy ? SymbolInfoDouble(_Symbol, SYMBOL_BID)
                         : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double r     = MathAbs(openPx - curSL);            // Anfangs-SL-Abstand = 1 R
+   double r     = MathAbs(openPx - curSL);          // Anfangs-SL-Abstand = 1 R
    double gain  = isBuy ? price - openPx : openPx - price;
    if(gain < InpBETriggerR * r)
       return;
@@ -269,7 +275,7 @@ void ManageBreakEven(ulong ticket)
 //--- Events ----------------------------------------------------------
 int OnInit()
   {
-   if((InpSLMode == SL_MODE_ATR && InpSLATR <= 0.0) ||
+   if((InpSLMode == SL_MODE_ATR && InpSLxATR <= 0.0) ||
       (InpSLMode == SL_MODE_FIXED && InpSLFixed <= 0.0))
      {
       Print("Fehler: Der Stop-Loss-Abstand muss groesser 0 sein.");
@@ -280,22 +286,39 @@ int OnInit()
       Print("Fehler: InpBETriggerR muss groesser 0 sein.");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpDayFilter && (InpDayStartNY < 0 || InpDayStartNY >= InpEntryHourNY))
+     {
+      Print("Fehler: InpDayStartNY muss zwischen 0 und der Einstiegsstunde liegen.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
 
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
    trade.SetTypeFillingBySymbol(_Symbol);
 
-   if(InpSLMode == SL_MODE_ATR)
-     {
-      hATR = iATR(_Symbol, PERIOD_D1, InpATRPeriod);
-      if(hATR == INVALID_HANDLE)
-         return INIT_FAILED;
-     }
-   if(InpTrendFilter)
+   hATR = iATR(_Symbol, PERIOD_D1, InpATRPeriod);
+   if(hATR == INVALID_HANDLE)
+      return INIT_FAILED;
+   if(InpTrendH4)
      {
       hEMA = iMA(_Symbol, PERIOD_H4, InpEMAPeriod, 0, MODE_EMA, PRICE_CLOSE);
       if(hEMA == INVALID_HANDLE)
          return INIT_FAILED;
+     }
+
+   //--- Zeit-Pruefung: welche New-York-Zeit berechnet der EA?
+   datetime now = MQLInfoInteger(MQL_TESTER) ? TimeCurrent() : TimeTradeServer();
+   PrintFormat("Zeit-Check: Serverzeit %s = New York %s (Einstellung UTC%+d, %s)",
+               TimeToString(now, TIME_DATE | TIME_MINUTES),
+               TimeToString(UTCToNY(ServerToUTC(now)), TIME_DATE | TIME_MINUTES),
+               InpGMTOffset, EnumToString(InpDSTRule));
+   if(!MQLInfoInteger(MQL_TESTER))
+     {
+      double real = (double)(now - TimeGMT()) / 3600.0;
+      double cfg  = (double)(now - ServerToUTC(now)) / 3600.0;
+      if(MathAbs(real - cfg) > 0.5)
+         PrintFormat("WARNUNG: Server-Zeit falsch eingestellt! Broker ist UTC%+.1f, eingestellt ist UTC%+.1f. Bitte InpGMTOffset / InpDSTRule anpassen.",
+                     real, cfg);
      }
    return INIT_SUCCEEDED;
   }
@@ -322,7 +345,7 @@ void OnTick()
       return;
      }
 
-   //--- 2) Einstiegszeit und Filter
+   //--- 2) Einstiegszeit (New York)
    datetime ny = UTCToNY(ServerToUTC(srv));
    MqlDateTime n;
    TimeToStruct(ny, n);
@@ -336,11 +359,34 @@ void OnTick()
    if(nyDay == g_lastEntryDay)
       return;
 
-   if(InpMaxSpreadPts > 0 &&
-      SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) > InpMaxSpreadPts)
-      return; // innerhalb des Fensters erneut versuchen
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(InpMaxSpreadUSD > 0.0 && ask - bid > InpMaxSpreadUSD)
+      return; // Spread zu hoch -> innerhalb des Fensters erneut versuchen
 
-   if(InpTrendFilter)
+   double atr[1];
+   if(CopyBuffer(hATR, 0, 1, 1, atr) != 1 || atr[0] <= 0.0)
+      return; // ATR noch nicht bereit -> naechster Tick
+
+   //--- 3) Tages-Filter: Gold muss seit Tagesbeginn (03:00 NY) gestiegen sein
+   if(InpDayFilter)
+     {
+      datetime srvStart = srv - ((n.hour - InpDayStartNY) * 3600 + n.min * 60 + n.sec);
+      int sh = iBarShift(_Symbol, PERIOD_M1, srvStart, false);
+      if(sh < 0)
+         return; // M1-Historie noch nicht geladen
+      double dayMove = bid - iOpen(_Symbol, PERIOD_M1, sh);
+      if(dayMove <= InpDayMinATR * atr[0])
+        {
+         PrintFormat("Kein Trade heute: Gold seit %02d:00 NY %+.2f $ (Filter verlangt mehr als %+.2f $).",
+                     InpDayStartNY, dayMove, InpDayMinATR * atr[0]);
+         g_lastEntryDay = nyDay;
+         return;
+        }
+     }
+
+   //--- 4) Optionaler H4-Trendfilter
+   if(InpTrendH4)
      {
       double ema[1];
       if(CopyBuffer(hEMA, 0, 1, 1, ema) != 1)
@@ -352,23 +398,14 @@ void OnTick()
         }
      }
 
-   //--- 3) Stop-Loss
-   double ask    = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid    = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double slDist = InpSLFixed;
-   if(InpSLMode == SL_MODE_ATR)
-     {
-      double atr[1];
-      if(CopyBuffer(hATR, 0, 1, 1, atr) != 1)
-         return; // ATR noch nicht bereit -> naechster Tick
-      slDist = InpSLATR * atr[0];
-     }
-   double sl = ask - slDist;
+   //--- 5) Stop-Loss
+   double slDist = (InpSLMode == SL_MODE_ATR) ? InpSLxATR * atr[0] : InpSLFixed;
+   double sl     = ask - slDist;
    if(bid - sl < MinStopDistance())
       sl = bid - MinStopDistance(); // Mindestabstand des Brokers
    sl = NormPrice(sl);
 
-   //--- 4) Lots, Risiko, Margin
+   //--- 6) Lots, Risiko, Margin
    double lossPerLot = LossPerLot(ask, sl);
    if(lossPerLot <= 0.0)
       return;
@@ -378,15 +415,15 @@ void OnTick()
    double riskPc = (equity > 0.0) ? risk / equity * 100.0 : 100.0;
    string ccy    = AccountInfoString(ACCOUNT_CURRENCY);
 
-   if(InpMaxRiskPercent > 0.0 && riskPc > InpMaxRiskPercent)
+   if(InpMaxRiskPct > 0.0 && riskPc > InpMaxRiskPct)
      {
       PrintFormat("Kein Trade: %.2f Lot mit SL %.2f entfernt riskiert %.2f %s = %.1f %% vom Konto (Notbremse %.1f %%).",
-                  lots, ask - sl, risk, ccy, riskPc, InpMaxRiskPercent);
+                  lots, ask - sl, risk, ccy, riskPc, InpMaxRiskPct);
       g_lastEntryDay = nyDay; // heute nicht erneut versuchen
       return;
      }
 
-   double margin = 0.0;
+   double margin     = 0.0;
    double freeMargin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
    if(OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, lots, ask, margin) && margin > freeMargin)
      {
@@ -395,14 +432,14 @@ void OnTick()
       return;
      }
 
-   //--- 5) Kaufen
+   //--- 7) Kaufen
    if(trade.Buy(lots, _Symbol, 0.0, sl, 0.0, "GoldOvernight"))
      {
       g_lastEntryDay = nyDay;
       string be = InpUseBE ? " | BE ab " + DoubleToString(ask + InpBETriggerR * (ask - sl), _Digits) : "";
-      PrintFormat("Kauf %.2f Lot @ %s | SL %s | Risiko %.2f %s (%.1f %%)%s",
-                  lots, DoubleToString(ask, _Digits), DoubleToString(sl, _Digits),
-                  risk, ccy, riskPc, be);
+      PrintFormat("Kauf %.2f Lot @ %s (NY %s) | SL %s | Risiko %.2f %s (%.1f %%)%s",
+                  lots, DoubleToString(ask, _Digits), TimeToString(ny, TIME_MINUTES),
+                  DoubleToString(sl, _Digits), risk, ccy, riskPc, be);
      }
   }
 

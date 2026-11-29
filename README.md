@@ -35,32 +35,66 @@ Kein Indikator ist 100 % sicher. Teste ihn erst auf einem Demokonto und riskiere
 
 # MT5-EA: GoldOvernight (`mt5/GoldOvernight.mq5`)
 
-Kauft XAUUSD um 18:00 New York und schließt nach 9 Stunden (Mo–Do).
+Kauft XAUUSD um **18:00 New York** (Wiedereröffnung nach der Tagespause), aber nur, wenn Gold seit **03:00 NY gestiegen** ist, und schließt nach **9 Stunden**. Gehandelt wird Mo–Do.
 
-## Version 1.10 – Änderungen nach dem Backtest 2026
-| Problem im Backtest | Änderung |
+## Version 2.00 – Ergebnis der Datenanalyse 2011–2026
+Getestet mit 16 Jahren XAUUSD-M1-Daten (Exness + Dukascopy, öffentlicher Datensatz `Best6626840/xauusd-m1-data` auf GitHub), mit echten Spreads aus den Daten.
+
+### Der Hauptfehler: falsche Serverzeit
+Der Broker GlobalDynamicMarkets läuft auf **UTC+0 ohne Sommerzeit**. Eingestellt war UTC+2 mit US-Sommerzeit, daher kaufte der EA erst um 20:00 bzw. 21:00 NY statt um 18:00 und verpasste die stärksten Stunden.
+- Mit UTC+0 stimmen die Kurse aus dem Backtest-Bericht auf durchschnittlich 0,44 $ genau mit den Daten überein.
+- Simulation dessen, was der EA tatsächlich tat (11.02.–16.04.2026): −201 $ (Bericht: −219 $). Mit der richtigen Uhrzeit: +230 $.
+
+### Was die Daten zeigen
+| Befund (2011–2026) | Konsequenz in v2.00 |
 |---|---|
-| Kein Stop-Loss, Einzelverluste bis −164 $ | Stop-Loss ist Pflicht: 0,5 × ATR(D1) oder fester Abstand |
-| Trades im Plus liefen zurück ins Minus | SL wird ab +0,5 R automatisch auf Einstieg + 0,50 $ gezogen (Break-Even) |
-| 0,01 Lot war für 250 $ viel zu groß, Konto am Ende 30,80 $ | Lotgröße nach Risiko: 1 % vom Konto pro Trade |
-| Einzelne Trades riskierten fast 20 % vom Konto | Notbremse: kein Trade, wenn das Risiko über 5 % liegt |
-| 7 Monate keine Trades, weil die Margin fehlte | Margin-Prüfung vor jeder Order, eine klare Meldung pro Tag im Journal |
-| −346 $ im Abwärtstrend ab dem 19.03. | Trendfilter (H4-EMA 200) jetzt standardmäßig an |
+| Gold steigt im Fenster 18:00–03:00 NY in 14 von 16 Jahren (auch 2026: +6,5 %, obwohl Gold −26 %) | Kernidee bleibt |
+| Nach einem positiven US-Handelstag ist der Effekt viel stärker (Profitfaktor 1,18 statt 0,93 nach Minus-Tagen) | Neuer Tages-Filter |
+| H4-Trendfilter schadet (−13,8 R statt +3,3 R) | Standardmäßig aus |
+| Stop-Loss 0,5 × ATR schadet, 1 × ATR wird fast nie getroffen | SL 1 × ATR als Notbremse |
+| Sonntagabend (Wochenöffnung) klar negativ (Profitfaktor 0,85) | Bleibt aus |
+| Kosten entscheiden: mit +0,60 $ pro Trade wird die Strategie negativ | Spread-Grenze 0,60 $ |
+| Trendfolge (Tag oder 15 Minuten) bringt nach Kosten nichts | Nicht verwendet |
 
-## Neue Einstellungen
+### Ergebnis je Jahr (Simulation der v2.00-Einstellungen)
+R = Gewinn in Vielfachen des Risikos. Bei 1 % Risiko pro Trade entspricht 1 R ungefähr 1 % Kontozuwachs.
+
+| Jahr | Trades | R (nur Spread) | R (+0,30 $ Kosten) | $ bei 0,01 Lot (5.000 $, Notbremse 2 %) |
+|---|---|---|---|---|
+| 2011 | 11 | +0,4 | +0,3 | +16 $ |
+| 2012 | 100 | +6,2 | +4,8 | +139 $ |
+| 2013 | 84 | +2,7 | +1,7 | +95 $ |
+| 2014 | 85 | -3,5 | -5,0 | -65 $ |
+| 2015 | 75 | +2,5 | +1,1 | +42 $ |
+| 2016 | 91 | +1,7 | +0,1 | +29 $ |
+| 2017 | 101 | +1,1 | -1,3 | +12 $ |
+| 2018 | 99 | -3,7 | -6,2 | -44 $ |
+| 2019 | 110 | +3,4 | +1,1 | +24 $ |
+| 2020 | 110 | +4,1 | +2,8 | +28 $ |
+| 2021 | 94 | +4,1 | +2,9 | +94 $ |
+| 2022 | 99 | +0,8 | -0,4 | +16 $ |
+| 2023 | 90 | +5,4 | +4,3 | +113 $ |
+| 2024 | 113 | +4,1 | +3,0 | +131 $ |
+| 2025 | 126 | +4,7 | +3,8 | +221 $ |
+| 2026 | 88 | +3,2 | +2,9 | +136 $ |
+
+Gesamt: 14 von 16 Jahren im Plus (nur Spread) bzw. 12 von 16 (mit 0,30 $ Zusatzkosten), Profitfaktor 1,29 bzw. 1,18, größter Rückgang 5,6 R bzw. 12,4 R. 2026 läuft bis 19.11.
+
+**Achtung:** Vergangene Ergebnisse garantieren nichts. 2014 und 2018 waren Verlustjahre. Der Vorteil pro Trade ist klein, deshalb muss der Spread niedrig sein.
+
+## Einstellungen
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
-| `InpSLMode` | ATR | Stop-Loss nach ATR oder fester Abstand |
-| `InpSLATR` | 0.5 | SL-Abstand = 0,5 × Tages-ATR |
-| `InpSLFixed` | 30 | Fester SL-Abstand im Goldpreis (30 = 30 $) |
-| `InpUseBE` | true | Break-Even an/aus |
-| `InpBETriggerR` | 0.5 | Break-Even, sobald der Gewinn halb so groß ist wie der SL-Abstand |
-| `InpBEOffset` | 0.5 | Neuer SL = Einstieg + 0,50 $ |
-| `InpRiskPercent` | 1.0 | Risiko pro Trade in % (0 = fixe Lots wie bisher) |
-| `InpMaxRiskPercent` | 5.0 | Notbremse (0 = aus) |
-| `InpTrendFilter` | true | Nur kaufen, wenn H4-Close über der EMA 200 liegt |
+| `InpGMTOffset` / `InpDSTRule` | 0 / keine | Serverzeit für GDM. Bei anderem Broker anpassen, der EA warnt im Live-Betrieb, wenn es nicht passt |
+| `InpDayFilter` | true | Nur kaufen, wenn Gold seit `InpDayStartNY` (03:00 NY) gestiegen ist |
+| `InpSLxATR` | 1.0 | Stop-Loss = 1 × Tages-ATR |
+| `InpUseBE` / `InpBETriggerR` | true / 0.5 | Break-Even ab halbem SL-Abstand (ändert im Test kaum etwas) |
+| `InpRiskPercent` | 1.0 | Risiko pro Trade in % |
+| `InpMaxRiskPct` | 2.0 | Notbremse: kein Trade, wenn mehr als 2 % riskiert würden |
+| `InpMaxSpreadUSD` | 0.60 | Kein Einstieg bei höherem Spread (wartet im 15-Minuten-Fenster) |
+| `InpTrendH4` | false | Alter H4-Trendfilter |
 
-## Installation
-1. Datei nach `MQL5/Experts/` kopieren (MetaTrader: Datei → Dateiordner öffnen).
-2. In MetaEditor öffnen und kompilieren (F7).
-3. Im Strategietester eine Ersteinlage von mindestens 2.000–5.000 $ wählen. Mit 250 $ würde selbst 0,01 Lot mehr als 5 % riskieren, daher blockiert die Notbremse jeden Trade.
+## Installation und Test
+1. Datei nach `MQL5/Experts/` kopieren und in MetaEditor kompilieren (F7).
+2. Strategietester: XAUUSD, H1, „Jeder Tick basierend auf echten Ticks", Einlage 5.000 $.
+3. Im Journal steht zu Beginn eine Zeile `Zeit-Check: Serverzeit … = New York …`. Die NY-Zeit muss stimmen.
