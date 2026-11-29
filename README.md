@@ -149,6 +149,18 @@ Kurzer Long-Scalp nach der Wiedereröffnung um **18:00 New York** (Mo–Do). Zie
 
 **v1.10:** Die Bestätigung ist standardmäßig aus (`InpConfirm = false`), weil sie im Test nichts gebracht hat. Die Spread-Grenze liegt bei 1,00 $.
 
+**v1.20 (nach dem GDM-Test 2026 mit 148 Trades):**
+- **Nur noch früher Einstieg:** Der Bot steigt nur noch bis 30 Minuten nach 18:00 NY ein (`InpMaxDelayMin`). GDM öffnet Gold ganzjährig um 23:05 UTC, das ist im Sommer 19:05 NY. Diese späten Einstiege waren über 16 Jahre klar im Verlust:
+
+| GDM, 16 Jahre | Trades | Profitfaktor | 2021–2026 |
+|---|---|---|---|
+| Winter (Einstieg 18:05 NY) | 1.066 | 1,06 | +24 R |
+| Sommer (Einstieg 19:05 NY) | 2.025 | 0,81 | −62 R |
+
+- **Folge bei GDM:** Der Scalper handelt dort nur noch im Winterhalbjahr. Bei einem Broker mit NY-Serverzeit handelt er das ganze Jahr.
+- **Parameter-Optimierung:** 27 Kombinationen aus Ziel, Stop und Haltedauer, optimiert auf 2011–2020 und geprüft auf 2021–2026. Keine war zuverlässig besser, deshalb bleiben die Parameter unverändert.
+- **GDM-Bericht:** Ein Trade (04.08.2026) lief wegen fehlender Tickdaten 5 Tage und brachte +275 $. Das ist ein Datenfehler. Ohne ihn lag das Ergebnis bei etwa −86 $ statt +161 $. Der Swap kostete zusätzlich 151 $.
+
 **Testergebnis 2011–2026 (M1-Daten, Spread + 0,10 $):**
 
 | | Broker mit NY-Serverzeit | GDM (Öffnung 23:05 UTC, Swap) |

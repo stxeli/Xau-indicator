@@ -4,6 +4,9 @@
 //| um 18:00 New York (Mo-Do). Ziel und Stop je 1 x ATR(H1),         |
 //| Ausstieg spaetestens nach 3 Stunden. ca. 3-4 Trades pro Woche.   |
 //| NUR FUER DEMOKONTO / TESTS GEDACHT.                              |
+//| v1.20: Einstieg nur bis 30 Min. nach 18:00 NY. Bei Brokern, die  |
+//|  spaeter oeffnen (GDM im Sommer 19:05 NY), waren die spaeten     |
+//|  Einstiege ueber 16 Jahre klar im Verlust (PF 0,81).             |
 //| v1.10: Bestaetigung standardmaessig aus (mehr Trades, im Test    |
 //|  nicht schlechter), Einstiegsfenster 3 h (Broker, die im Sommer  |
 //|  spaeter oeffnen), Spread-Grenze 1,00 $.                         |
@@ -23,7 +26,7 @@
 //| gleichen Bedingungen.                                            |
 //+------------------------------------------------------------------+
 #property copyright "Elias Stollberg; SMC-/Sweep-Logik (c) LuxAlgo, CC BY-NC-SA 4.0"
-#property version   "1.10"
+#property version   "1.20"
 
 #include <Trade\Trade.mqh>
 
@@ -36,7 +39,7 @@ enum ENUM_SERVER_DST
 
 input group "Zeit"
 input int             InpEntryHourNY = 18;       // Einstieg: Stunde in New-York-Zeit (Wiedereroeffnung)
-input int             InpWindowMin   = 180;      // Einstiegsfenster in Minuten ab 18:00 NY (deckt spaete Broker-Oeffnung ab)
+input int             InpMaxDelayMin = 30;       // Einstieg nur bis x Min. nach 18:00 NY (spaetere Oeffnung war im Test Verlust)
 input int             InpHoldMin     = 180;      // Max. Haltedauer in Minuten
 input bool            InpTradeMon    = true;     // Montag
 input bool            InpTradeTue    = true;     // Dienstag
@@ -84,6 +87,7 @@ int      hATRD1 = INVALID_HANDLE;
 long     g_lastEntryDay  = -1;
 long     g_missedDay     = -1;
 long     g_spreadDay     = -1;
+long     g_tickDay       = -1;   // Tag, an dem im Einstiegsfenster ein Kurs kam
 datetime g_lastModifyTry = 0;
 
 //--- Hilfsfunktionen Datum ------------------------------------------
@@ -439,21 +443,25 @@ void OnTick()
    int  minsAfter = (n.hour - InpEntryHourNY) * 60 + n.min;
    long nyDay     = (long)(ny / 86400);
 
-   if(minsAfter >= InpWindowMin && nyDay != g_lastEntryDay && nyDay != g_missedDay &&
+   if(minsAfter >= InpMaxDelayMin && nyDay != g_lastEntryDay && nyDay != g_missedDay &&
       DayAllowed(n.day_of_week))
      {
-      PrintFormat("Kein Trade heute: im Einstiegsfenster (%d Min. ab %02d:00 NY) %s.",
-                  InpWindowMin, InpEntryHourNY,
-                  g_spreadDay == nyDay ? "war der Spread immer zu hoch" : "kam kein Kurs (Markt geschlossen?)");
+      if(g_spreadDay == nyDay)
+         PrintFormat("Kein Trade heute: in den ersten %d Min. nach %02d:00 NY war der Spread immer zu hoch.",
+                     InpMaxDelayMin, InpEntryHourNY);
+      else if(g_tickDay != nyDay)
+         PrintFormat("Kein Trade heute: Broker hat in den ersten %d Min. nach %02d:00 NY keinen Kurs geliefert (oeffnet spaeter, z.B. GDM im Sommer um 19:05 NY). Spaete Einstiege waren im 16-Jahres-Test Verlust.",
+                     InpMaxDelayMin, InpEntryHourNY);
       g_missedDay = nyDay;
      }
 
-   if(minsAfter < 0 || minsAfter >= InpWindowMin)
+   if(minsAfter < 0 || minsAfter >= InpMaxDelayMin)
       return;
    if(!DayAllowed(n.day_of_week))
       return;
    if(nyDay == g_lastEntryDay)
       return;
+   g_tickDay = nyDay;   // im Einstiegsfenster kam ein Kurs
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
