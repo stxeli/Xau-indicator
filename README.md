@@ -97,6 +97,16 @@ Vor dem Einbau habe ich die SMC-Logik der beiden LuxAlgo-Skripte (Liquidity Swee
 
 **Ergebnis:** Als eigene Einstiegssignale haben SMC und Sweeps bei Gold keinen messbaren Vorteil, selbst ohne Kosten liegen sie auf Münzwurf-Niveau. Als Zusatzfilter senkt die Marktstruktur den Drawdown, kostet aber etwas Gewinn. Beide Filter sind im Bot als Schalter eingebaut und standardmäßig aus.
 
+## Version 3.20 – nur noch Einstieg direkt nach der Öffnung
+Bei GDM öffnet Gold ganzjährig um 23:05 UTC, im Sommer ist das erst 19:05 NY. Über 16 Jahre mit GDM-Öffnung und GDM-Swap gerechnet:
+
+| Overnight bei GDM | Trades | Profitfaktor | Jahre im Plus |
+|---|---|---|---|
+| Winter (Einstieg 18:05 NY) | 507 | 1,32 | 11 / 16 |
+| Sommer (Einstieg 19:05 NY) | 962 | 0,92 | 10 / 16 |
+
+Deshalb steigt der Bot jetzt nur noch bis 30 Minuten nach 18:00 NY ein (`InpMaxDelayMin`). Bei GDM handelt er damit nur noch im Winterhalbjahr, bei einem Broker mit NY-Serverzeit das ganze Jahr.
+
 ## Scalping-Test (16 Jahre, M1-Daten)
 Getestet mit echten Spreads aus den Daten:
 
@@ -123,7 +133,7 @@ Einstellung für so einen Broker: `InpGMTOffset = 2`, `InpDSTRule = DST_US`.
 ## Einstellungen
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
-| `InpEntryWinMin` | 75 | Einstiegsfenster ab 18:00 NY in Minuten. Der Bot kauft beim ersten Kurs nach der Wiedereröffnung, auch wenn der Broker später öffnet |
+| `InpMaxDelayMin` | 30 | Einstieg nur bis 30 Minuten nach 18:00 NY. Öffnet der Broker später (GDM im Sommer um 19:05 NY), wird nicht gehandelt, weil späte Einstiege im Test im Minus waren |
 | `InpGMTOffset` / `InpDSTRule` | 0 / keine | Serverzeit für GDM. Bei anderem Broker anpassen, der EA warnt im Live-Betrieb, wenn es nicht passt |
 | `InpDayFilter` | true | Nur kaufen, wenn Gold seit `InpDayStartNY` (03:00 NY) gestiegen ist |
 | `InpSLxATR` | 1.0 | Stop-Loss = 1 × Tages-ATR |
