@@ -2,14 +2,18 @@
 //| GoldScalper.mq5                                                  |
 //| Kurzer Long-Scalp auf XAUUSD direkt nach der Wiedereroeffnung    |
 //| um 18:00 New York (Mo-Do). Ziel und Stop je 1 x ATR(H1),         |
-//| Ausstieg spaetestens nach 3 Stunden. ca. 2-3 Trades pro Woche.   |
+//| Ausstieg spaetestens nach 3 Stunden. ca. 3-4 Trades pro Woche.   |
 //| NUR FUER DEMOKONTO / TESTS GEDACHT.                              |
+//| v1.10: Bestaetigung standardmaessig aus (mehr Trades, im Test    |
+//|  nicht schlechter), Einstiegsfenster 3 h (Broker, die im Sommer  |
+//|  spaeter oeffnen), Spread-Grenze 1,00 $.                         |
 //|                                                                  |
-//| Test 2011-2026 (M1-Daten, Spread + 0,10 $ Kosten):               |
-//|  ca. 2,7 Trades/Woche, Profitfaktor 0,97, 6 von 16 Jahren im     |
-//|  Plus. 2023-2025 im Plus, 2026 etwa +/-0. Scalping hat bei Gold  |
-//|  nach Kosten keinen nachgewiesenen Vorteil - der Overnight-Bot   |
-//|  (GoldOvernight) war im gleichen Test deutlich besser.           |
+//| Test 2011-2026 (M1-Daten, Spread + 0,10 $ Kosten), Standard v1.10:|
+//|  ca. 3,7 Trades/Woche. Broker mit NY-Serverzeit: Profitfaktor    |
+//|  1,05, 7 von 16 Jahren im Plus, 2023-2025 klar im Plus.          |
+//|  GDM (Oeffnung 23:05 UTC, Swap): Profitfaktor 0,88 ueber 16      |
+//|  Jahre, aber Feb-Nov 2026 ca. +380 $ bei 0,01 Lot. Kein Money-   |
+//|  Glitch: langfristig hoechstens leicht positiv.                  |
 //|                                                                  |
 //| Lizenz: Die optionalen SMC- und Sweep-Filter sind eine Adaption  |
 //| von Skripten von LuxAlgo (https://www.luxalgo.com), lizenziert   |
@@ -19,7 +23,7 @@
 //| gleichen Bedingungen.                                            |
 //+------------------------------------------------------------------+
 #property copyright "Elias Stollberg; SMC-/Sweep-Logik (c) LuxAlgo, CC BY-NC-SA 4.0"
-#property version   "1.00"
+#property version   "1.10"
 
 #include <Trade\Trade.mqh>
 
@@ -32,7 +36,7 @@ enum ENUM_SERVER_DST
 
 input group "Zeit"
 input int             InpEntryHourNY = 18;       // Einstieg: Stunde in New-York-Zeit (Wiedereroeffnung)
-input int             InpEntryWinMin = 75;       // Einstiegsfenster in Minuten (erster Kurs nach Oeffnung)
+input int             InpWindowMin   = 180;      // Einstiegsfenster in Minuten ab 18:00 NY (deckt spaete Broker-Oeffnung ab)
 input int             InpHoldMin     = 180;      // Max. Haltedauer in Minuten
 input bool            InpTradeMon    = true;     // Montag
 input bool            InpTradeTue    = true;     // Dienstag
@@ -44,7 +48,7 @@ input int             InpGMTOffset   = 0;        // Server: UTC-Offset im Winter
 input ENUM_SERVER_DST InpDSTRule     = DST_NONE; // Server: Sommerzeit-Regel (GDM = keine)
 
 input group "Bestaetigung"
-input bool   InpDayFilter  = true; // Nur wenn der US-Tag nicht stark gefallen ist
+input bool   InpConfirm    = false; // Bestaetigung: nur wenn der US-Tag nicht stark gefallen ist (im Test ohne besser)
 input int    InpDayStartNY = 3;    // Tagesbeginn (Stunde NY)
 input double InpDayMinATR  = -0.3; // Mindest-Tagesbewegung in x ATR(D1) (-0.3 = weich, 0 = muss gestiegen sein)
 
@@ -71,7 +75,7 @@ input double InpRiskPercent  = 1.0;  // Risiko pro Trade in % (0 = fixe Lots)
 input double InpMaxRiskPct   = 2.0;  // Notbremse: kein Trade ueber x % Risiko (0 = aus)
 input double InpLots         = 0.01; // Fixe Lotgroesse (nur wenn Risiko = 0)
 input double InpLotsPer10k   = 0.0;  // >0: Lots je 10.000 Equity (nur wenn Risiko = 0)
-input double InpMaxSpreadUSD = 0.60; // Max. Spread in $ beim Einstieg (0 = aus)
+input double InpSpreadLimit  = 1.00; // Max. Spread in $ beim Einstieg (0 = aus)
 input long   InpMagic        = 260002; // Magic-Nummer (anders als GoldOvernight)
 
 CTrade   trade;
@@ -369,7 +373,7 @@ int OnInit()
       Print("Fehler: Stop, Ziel und Haltedauer muessen groesser 0 sein.");
       return INIT_PARAMETERS_INCORRECT;
      }
-   if((InpDayFilter || InpSweepFilter) && (InpDayStartNY < 0 || InpDayStartNY >= InpEntryHourNY))
+   if((InpConfirm || InpSweepFilter) && (InpDayStartNY < 0 || InpDayStartNY >= InpEntryHourNY))
      {
       Print("Fehler: InpDayStartNY muss zwischen 0 und der Einstiegsstunde liegen.");
       return INIT_PARAMETERS_INCORRECT;
@@ -435,16 +439,16 @@ void OnTick()
    int  minsAfter = (n.hour - InpEntryHourNY) * 60 + n.min;
    long nyDay     = (long)(ny / 86400);
 
-   if(minsAfter >= InpEntryWinMin && nyDay != g_lastEntryDay && nyDay != g_missedDay &&
+   if(minsAfter >= InpWindowMin && nyDay != g_lastEntryDay && nyDay != g_missedDay &&
       DayAllowed(n.day_of_week))
      {
       PrintFormat("Kein Trade heute: im Einstiegsfenster (%d Min. ab %02d:00 NY) %s.",
-                  InpEntryWinMin, InpEntryHourNY,
+                  InpWindowMin, InpEntryHourNY,
                   g_spreadDay == nyDay ? "war der Spread immer zu hoch" : "kam kein Kurs (Markt geschlossen?)");
       g_missedDay = nyDay;
      }
 
-   if(minsAfter < 0 || minsAfter >= InpEntryWinMin)
+   if(minsAfter < 0 || minsAfter >= InpWindowMin)
       return;
    if(!DayAllowed(n.day_of_week))
       return;
@@ -453,7 +457,7 @@ void OnTick()
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   if(InpMaxSpreadUSD > 0.0 && ask - bid > InpMaxSpreadUSD)
+   if(InpSpreadLimit > 0.0 && ask - bid > InpSpreadLimit)
      {
       g_spreadDay = nyDay;
       return;
@@ -467,7 +471,7 @@ void OnTick()
 
    //--- 3) Bestaetigung: US-Tag nicht stark gefallen
    datetime srvStart = srv - ((n.hour - InpDayStartNY) * 3600 + n.min * 60 + n.sec);
-   if(InpDayFilter)
+   if(InpConfirm)
      {
       int sh = iBarShift(_Symbol, PERIOD_M1, srvStart, false);
       if(sh < 0)
